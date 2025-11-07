@@ -1,0 +1,390 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <title>Ising Model JS (Kawasaki with G = H - T S)</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <style>
+    body { font-family: sans-serif; margin: 1rem; }
+    #controls {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 1rem;
+      margin-bottom: 1rem;
+      align-items: center;
+    }
+    label { display: block; font-size: 0.8rem; }
+    canvas {
+      border: none;
+      image-rendering: pixelated;
+      max-width: 100%;
+      height: auto;
+      display: block;
+    }
+    button { padding: 0.4rem 0.8rem; }
+
+    /* iPhoneなど幅が狭いときは縦並びにする */
+    @media (max-width: 600px) {
+      #controls {
+        flex-direction: column;
+        align-items: flex-start;
+      }
+      h1 {
+        font-size: 1.2rem;
+      }
+    }
+  </style>
+</head>
+<body>
+  <h1>2D Mixture Simulation</h1>
+
+  <!-- ボタン行 -->
+  <div id="controls">
+    <div>
+      <button id="randBtn">Initialize</button>
+      <button id="startBtn">Start</button>
+      <button id="stopBtn">Stop</button>
+    </div>
+  </div>
+
+  <!-- 比率 -->
+  <div id="controls">
+    <div>
+      <label>Orange ratio: <span id="ratioVal">0.50</span></label>
+      <input type="range" id="ratioRange" min="0" max="1" step="0.1" value="0.5" />
+    </div>
+  </div>
+
+  <!-- パラメータ -->
+  <div id="controls">
+    <div>
+      <label>Temperature (k<sub>B</sub>T): <span id="tVal">2.5</span></label>
+      <input type="range" id="tRange" min="0.5" max="5.0" step="0.1" value="2.5" />
+    </div>
+    <div>
+      <label>J (Orange, Orange): <span id="j11Val">0</span></label>
+      <input type="range" id="j11Range" min="-5" max="5" step="0.1" value="0" />
+    </div>
+    <div>
+      <label>J (Orange, Green): <span id="j1m1Val">0</span></label>
+      <input type="range" id="j1m1Range" min="-5" max="5" step="0.1" value="0" />
+    </div>
+    <div>
+      <label>J (Green, Green): <span id="jm1m1Val">0</span></label>
+      <input type="range" id="jm1m1Range" min="-5" max="5" step="0.1" value="0" />
+    </div>
+  </div>
+
+  <!-- 今は非表示にしておく -->
+  <p style="display:none">
+    H (enthalpy): <span id="HVal">---</span><br>
+    S_conf (shape entropy): <span id="SVal">---</span><br>
+    G = H - T·S_conf : <span id="GVal">---</span>
+  </p>
+
+  <canvas id="ising"></canvas>
+
+  <script>
+    // ====== parameters ======
+    const N = 60;               // 格子サイズ
+    const intervalMs = 50;      // 0.05s
+    const ENTROPY_COEFF = 1.0;  // S_conf = ENTROPY_COEFF * (#unlike bonds)
+
+    const canvas = document.getElementById("ising");
+    const ctx = canvas.getContext("2d");
+
+    // 画面幅に合わせてキャンバスサイズを決める
+    function resizeCanvas() {
+      // 左右の余白分ちょっと引いておく
+      const available = Math.min(window.innerWidth - 32, 800);
+      canvas.width = available;
+      canvas.height = available;
+    }
+    resizeCanvas();
+    window.addEventListener("resize", () => {
+      // リサイズしても描画が崩れないようにする
+      resizeCanvas();
+      draw(); // 再描画
+    });
+
+    // スケールはキャンバス幅から自動で出す
+    function currentScale() {
+      return canvas.width / N;
+    }
+
+    // UI
+    const tRange = document.getElementById("tRange");
+    const tVal = document.getElementById("tVal");
+    const j11Range = document.getElementById("j11Range");
+    const j11Val = document.getElementById("j11Val");
+    const j1m1Range = document.getElementById("j1m1Range");
+    const j1m1Val = document.getElementById("j1m1Val");
+    const jm1m1Range = document.getElementById("jm1m1Range");
+    const jm1m1Val = document.getElementById("jm1m1Val");
+    const ratioRange = document.getElementById("ratioRange");
+    const ratioVal = document.getElementById("ratioVal");
+    const startBtn = document.getElementById("startBtn");
+    const stopBtn = document.getElementById("stopBtn");
+    const randBtn = document.getElementById("randBtn");
+
+    const HSpan = document.getElementById("HVal");
+    const SSpan = document.getElementById("SVal");
+    const GSpan = document.getElementById("GVal");
+
+    let T = parseFloat(tRange.value);
+    let beta = 1.0 / T;
+    let J11 = parseFloat(j11Range.value);
+    let J1m1 = parseFloat(j1m1Range.value);
+    let Jm1m1 = parseFloat(jm1m1Range.value);
+    let plusRatio = parseFloat(ratioRange.value);
+
+    let lastTime = 0;
+    let running = false;
+
+    // ====== lattice ======
+    let lattice = initLattice(plusRatio);
+
+    function initLattice(ratioPlus) {
+      const total = N * N;
+      const nPlus = Math.floor(total * ratioPlus);
+      const flat = [];
+      for (let k = 0; k < nPlus; k++) flat.push(1);
+      for (let k = nPlus; k < total; k++) flat.push(-1);
+      for (let i = flat.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [flat[i], flat[j]] = [flat[j], flat[i]];
+      }
+      const arr = new Array(N);
+      let idx = 0;
+      for (let i = 0; i < N; i++) {
+        arr[i] = new Array(N);
+        for (let j = 0; j < N; j++) {
+          arr[i][j] = flat[idx++];
+        }
+      }
+      return arr;
+    }
+
+    function pairJ(s, t) {
+      if (s === 1 && t === 1) return J11;
+      if (s === -1 && t === -1) return Jm1m1;
+      return J1m1;
+    }
+
+    function neighbors(i, j) {
+      return [
+        [(i - 1 + N) % N, j],
+        [(i + 1) % N, j],
+        [i, (j - 1 + N) % N],
+        [i, (j + 1) % N],
+      ];
+    }
+
+    // 全体のエンタルピー H
+    function totalEnthalpy(latt) {
+      let H = 0;
+      for (let i = 0; i < N; i++) {
+        for (let j = 0; j < N; j++) {
+          const s = latt[i][j];
+          const right = latt[i][(j + 1) % N];
+          const down  = latt[(i + 1) % N][j];
+          H += - pairJ(s, right);
+          H += - pairJ(s, down);
+        }
+      }
+      return H;
+    }
+
+    // “形のエントロピー”の代理：異種ペアの数
+    function shapeEntropy(latt) {
+      let count = 0;
+      for (let i = 0; i < N; i++) {
+        for (let j = 0; j < N; j++) {
+          const s = latt[i][j];
+          const right = latt[i][(j + 1) % N];
+          const down  = latt[(i + 1) % N][j];
+          if (s !== right) count += 1;
+          if (s !== down)  count += 1;
+        }
+      }
+      return ENTROPY_COEFF * count;
+    }
+
+    function bondsEnergy(latt, bonds) {
+      let E = 0;
+      for (const b of bonds) {
+        const i1 = b[0], j1 = b[1], i2 = b[2], j2 = b[3];
+        const s1 = latt[i1][j1];
+        const s2 = latt[i2][j2];
+        E += - pairJ(s1, s2);
+      }
+      return E;
+    }
+
+    function kawasakiTrial() {
+      const i1 = Math.floor(Math.random() * N);
+      const j1 = Math.floor(Math.random() * N);
+      const i2 = Math.floor(Math.random() * N);
+      const j2 = Math.floor(Math.random() * N);
+
+      if (i1 === i2 && j1 === j2) return;
+      const s1 = lattice[i1][j1];
+      const s2 = lattice[i2][j2];
+      if (s1 === s2) return;
+
+      const bonds = [];
+      function addBond(a, b, c, d) {
+        const key1 = a * N + b;
+        const key2 = c * N + d;
+        if (key1 <= key2) {
+          bonds.push([a, b, c, d]);
+        } else {
+          bonds.push([c, d, a, b]);
+        }
+      }
+
+      const nb1 = neighbors(i1, j1);
+      for (const [ni, nj] of nb1) addBond(i1, j1, ni, nj);
+      const nb2 = neighbors(i2, j2);
+      for (const [ni, nj] of nb2) addBond(i2, j2, ni, nj);
+
+      // ユニーク化
+      const uniq = [];
+      const seen = new Set();
+      for (const b of bonds) {
+        const key = b.join(",");
+        if (!seen.has(key)) {
+          seen.add(key);
+          uniq.push(b);
+        }
+      }
+
+      const E_before = bondsEnergy(lattice, uniq);
+
+      // 交換
+      lattice[i1][j1] = s2;
+      lattice[i2][j2] = s1;
+
+      const E_after = bondsEnergy(lattice, uniq);
+      const dE = E_after - E_before;
+
+      if (dE <= 0) {
+        // accept
+      } else {
+        const r = Math.random();
+        if (r >= Math.exp(-beta * dE)) {
+          // reject
+          lattice[i1][j1] = s1;
+          lattice[i2][j2] = s2;
+        }
+      }
+    }
+
+    function kawasakiSweep() {
+      for (let k = 0; k < N * N; k++) {
+        kawasakiTrial();
+      }
+    }
+
+    function draw() {
+      const scale = currentScale();
+      for (let i = 0; i < N; i++) {
+        for (let j = 0; j < N; j++) {
+          const s = lattice[i][j];
+          ctx.fillStyle = (s === 1) ? "rgb(220,130,10)" : "rgb(130,220,10)";
+          ctx.fillRect(j * scale, i * scale, scale, scale);
+        }
+      }
+    }
+
+    function loop(timestamp) {
+      if (running) {
+        const elapsed = timestamp - lastTime;
+        if (elapsed >= intervalMs) {
+          kawasakiSweep();
+          draw();
+
+          const H = totalEnthalpy(lattice);
+          const Sconf = shapeEntropy(lattice);
+          const G = H - T * Sconf;
+          // 非表示にしてるけど要素はあるので更新しておく
+          if (HSpan) HSpan.textContent = H.toFixed(2);
+          if (SSpan) SSpan.textContent = Sconf.toFixed(2);
+          if (GSpan) GSpan.textContent = G.toFixed(2);
+
+          lastTime = timestamp;
+        }
+        requestAnimationFrame(loop);
+      }
+    }
+
+    // ===== handlers =====
+    tRange.addEventListener("input", () => {
+      T = parseFloat(tRange.value);
+      beta = 1.0 / T;
+      tVal.textContent = T.toFixed(1);
+    });
+    j11Range.addEventListener("input", () => {
+      J11 = parseFloat(j11Range.value);
+      j11Val.textContent = J11.toFixed(1);
+    });
+    j1m1Range.addEventListener("input", () => {
+      J1m1 = parseFloat(j1m1Range.value);
+      j1m1Val.textContent = J1m1.toFixed(1);
+    });
+    jm1m1Range.addEventListener("input", () => {
+      Jm1m1 = parseFloat(jm1m1Range.value);
+      jm1m1Val.textContent = Jm1m1.toFixed(1);
+    });
+    ratioRange.addEventListener("input", () => {
+      plusRatio = parseFloat(ratioRange.value);
+      ratioVal.textContent = plusRatio.toFixed(2);
+    });
+
+    startBtn.addEventListener("click", () => {
+      if (!running) {
+        running = true;
+        lastTime = performance.now();
+        requestAnimationFrame(loop);
+      }
+    });
+
+    stopBtn.addEventListener("click", () => {
+      running = false;
+    });
+
+    randBtn.addEventListener("click", () => {
+      lattice = initLattice(plusRatio);
+      draw();
+      const H = totalEnthalpy(lattice);
+      const Sconf = shapeEntropy(lattice);
+      const G = H - T * Sconf;
+      if (HSpan) HSpan.textContent = H.toFixed(2);
+      if (SSpan) SSpan.textContent = Sconf.toFixed(2);
+      if (GSpan) GSpan.textContent = G.toFixed(2);
+    });
+
+    // 初期描画と初期表示
+    draw();
+    const H0 = totalEnthalpy(lattice);
+    const S0 = shapeEntropy(lattice);
+    const G0 = H0 - T * S0;
+    if (HSpan) HSpan.textContent = H0.toFixed(2);
+    if (SSpan) SSpan.textContent = S0.toFixed(2);
+    if (GSpan) GSpan.textContent = G0.toFixed(2);
+  </script>
+
+    <p>
+    ・系のエンタルピー:H <br>
+    H = - &sum; J(color<sub>i</sub>, color<sub>j</sub>) <br>
+    color<sub>n</sub>: n番目のマスの色 <br>
+    J(color<sub>i</sub>, color<sub>j</sub>): i番目とj番目のマスの相互作用 <br>
+    J > 0で引力、J < 0で斥力、Jは隣接マスのみ計算 <br>
+    ・系の温度によるエネルギー: k<sub>B</sub>T <br>
+    i番目とj番目のマスの粒子の交換　<br>
+    dE <= 0のとき：許容　<br>
+    dE > 0のとき：exp(-dE/k<sub>B</sub>T)の確率で許容
+  </p>
+  
+</body>
+</html>
